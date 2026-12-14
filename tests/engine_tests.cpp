@@ -421,6 +421,7 @@ int main()
     testMeterParse();
     testTabParser();
     runPlayerTests();   // engine_tests_player.cpp
+    runTempoTests();    // engine_tests_tempo.cpp
 
     if (failures == 0)
         std::printf ("Alle Engine-Tests bestanden.\n");

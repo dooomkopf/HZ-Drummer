@@ -39,6 +39,7 @@ add_library(hzengine STATIC
     src/engine/Pattern.cpp
     src/engine/TabParser.cpp
     src/engine/PatternPlayer.cpp
+    src/engine/TempoMap.cpp
     src/engine/PatternEdit.cpp)
 target_include_directories(hzengine PUBLIC src)
 
@@ -162,7 +163,7 @@ if(HZ_LTO)
 endif()
 
 enable_testing()
-add_executable(engine_tests tests/engine_tests.cpp tests/engine_tests_player.cpp)
+add_executable(engine_tests tests/engine_tests.cpp tests/engine_tests_player.cpp tests/engine_tests_tempo.cpp)
 target_link_libraries(engine_tests PRIVATE hzengine)
 add_test(NAME engine_tests COMMAND engine_tests)
 

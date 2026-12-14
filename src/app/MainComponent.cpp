@@ -207,6 +207,7 @@ void MainComponent::loadSettings()
     meters.load (props);
     currentMeter = juce::jmax (0, meters.fromKey (props.getValue ("meter", "4/4")));
     control.tempoTenths = (std::uint16_t) juce::jlimit (300, 3200, props.getIntValue ("tempoTenths", 1200));
+    wantedTempo = control.tempoTenths / 10.0;
     sound = (MetronomeSound) juce::jlimit (0, 3, props.getIntValue ("sound", (int) MetronomeSound::Kick));
     const auto even = [] (double bpm) { return 2.0 * std::round (bpm / 2.0); };   // Von and Bis move in steps of two
     trainer.to = juce::jlimit (32.0, 320.0, even (props.getDoubleValue ("trainerTo", 140.0)));
@@ -244,7 +245,7 @@ void MainComponent::saveSettings()
 {
     auto& props = *appProperties.getUserSettings();
     props.setValue ("meter", MeterLibrary::key (meters.get (currentMeter)));
-    props.setValue ("tempoTenths", (int) control.tempoTenths);
+    props.setValue ("tempoTenths", (int) std::lround (wantedTempo * 10.0));   // the tempo asked for, not the limited one
     props.setValue ("sound", (int) sound);
     props.setValue ("albumView", library.view() == Library::View::Album);
     props.setValue ("trainerFrom", trainer.from);
@@ -321,14 +322,43 @@ void MainComponent::togglePlay()
     updateView();
 }
 
+double MainComponent::fittedTempo (double bpm) const
+{
+    // 30..320 BPM; with a live tempo map the tempo it reaches stays within 20..400 (the map scales the whole curve).
+    // Both the plan heard and the one sent last count (a switch may be waiting). The heard one is looked up by its
+    // tag: view.plan may point to a plan the registry has already let go (registerPlan keeps only the newest ones).
+    double lo = 30.0, hi = 320.0;
+    for (const auto* info : { view.hasPosition() ? plans.find (shown.planTag) : nullptr, plans.latest() })
+        if (info != nullptr)
+            for (const auto& s : info->tempoMap.getSegments())
+            {
+                lo = std::max (lo, std::ceil (20.0 / s.factor));
+                hi = std::min (hi, std::floor (400.0 / s.factor));
+            }
+    return juce::jlimit (lo, std::max (lo, hi), bpm);
+}
+
+void MainComponent::refitTempo()
+{
+    // a song with a tempo map may have held the tempo (e.g. at least 80 BPM for a factor of 0.25); once other plans
+    // are heard and sent, the tempo asked for comes back as far as their maps allow
+    const auto tenths = (std::uint16_t) std::lround (fittedTempo (wantedTempo) * 10.0);
+    if (tenths == control.tempoTenths)
+        return;
+    control.tempoTenths = tenths;
+    tempoSlider.setValue (tenths / 10.0, juce::dontSendNotification);
+    publishControl();
+}
+
 void MainComponent::setTempo (double bpm)
 {
     if (trainer.on && ! trainerSettingTempo)
         setTrainerOn (false);   // a tempo of one's own ends the speed trainer
-    bpm = juce::jlimit (30.0, 320.0, std::round (bpm));
+    wantedTempo = std::round (bpm);
+    bpm = fittedTempo (wantedTempo);
     control.tempoTenths = (std::uint16_t) (bpm * 10.0);
     publishControl();
-    appProperties.getUserSettings()->setValue ("tempoTenths", (int) control.tempoTenths);
+    appProperties.getUserSettings()->setValue ("tempoTenths", (int) std::lround (wantedTempo * 10.0));   // asked for, not limited
     tempoSlider.setValue (bpm, juce::dontSendNotification);
     updateView();
 }
@@ -668,6 +698,7 @@ void MainComponent::sendCurrentPlan()
 
     channelsInUse = mix::channelsUsedBy (*plan);
     plans.registerPlan (*plan, meters, std::move (info));
+    refitTempo();   // the new plan's tempo map may reach beyond 20..400 BPM, or allow the tempo asked for again
     if (! editing.has_value() && ! arranging.has_value())
         selectionTag = plans.latestTag();   // the loop range and the speed trainer belong to this one
     engine.sendPlan (std::move (plan));
@@ -710,8 +741,9 @@ void MainComponent::updateView()
     // while playing, show what is audible; when stopped, show the selection
     view.live = control.play && hasShown;
     view.paused = ! control.play && hasShown;
-    view.tempo = control.tempoTenths / 10.0;
     view.plan = view.hasPosition() ? plans.find (shown.planTag) : plans.latest();
+    refitTempo();   // the plan heard may have changed (a switch at a bar end): its map, not the one before, limits
+    view.tempo = control.tempoTenths / 10.0;
     view.title = view.hasPosition() && view.plan != nullptr ? view.plan->title : currentTitle();
     view.spans = view.plan != nullptr && ! view.plan->spans.empty() ? &view.plan->spans : nullptr;
 
@@ -796,6 +828,8 @@ void MainComponent::timerCallback()
         // keep the moving markers smooth between pulses
         beatDisplay.repaint();
         songStrip.repaint();
+        if (view.hasTempoMap())
+            statusPanels.repaint();   // the live tempo may change between pulses
     }
 }
 

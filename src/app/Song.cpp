@@ -436,6 +436,7 @@ bool buildSongPattern (const Song& song, const std::vector<hz::Pattern>& library
 
             for (auto& b : src.bars)
                 result.bars.push_back (b);
+            hz::appendTempoPoints (result.tempoMap, src.tempoMap, offset);   // a part without a map plays at factor 1
 
             for (auto& layer : src.layers)
             {

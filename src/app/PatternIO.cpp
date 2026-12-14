@@ -13,12 +13,21 @@ juce::String rationalText (hz::Rational r)
 
 bool parseRational (const juce::String& s, hz::Rational& out)
 {
+    // exactly "n" or "n/d" (n may be negative): "1/2/3", "-", "/4" or "1-2" are damaged, not read as something else
     const auto t = s.trim();
-    if (t.isEmpty() || ! t.containsOnly ("-0123456789/"))
+    const auto slash = t.indexOfChar ('/');
+    const auto numText = slash < 0 ? t : t.substring (0, slash);
+    const auto denText = slash < 0 ? juce::String ("1") : t.substring (slash + 1);
+    auto isInteger = [] (const juce::String& x, bool mayBeNegative)
+    {
+        const auto digits = mayBeNegative && x.startsWithChar ('-') ? x.substring (1) : x;
+        return digits.isNotEmpty() && digits.length() <= 15 && digits.containsOnly ("0123456789");   // 15 digits fit int64
+    };
+    if (! isInteger (numText, true) || ! isInteger (denText, false))
         return false;
 
-    const auto num = t.upToFirstOccurrenceOf ("/", false, false).getLargeIntValue();
-    const auto den = t.contains ("/") ? t.fromFirstOccurrenceOf ("/", false, false).getLargeIntValue() : 1;
+    const auto num = numText.getLargeIntValue();
+    const auto den = denText.getLargeIntValue();
     if (den <= 0 || den > (1 << 16) || std::abs (num) > (1ll << 40))
         return false;
     out = hz::Rational (num, den);
@@ -91,6 +100,21 @@ juce::var patternToJson (const hz::Pattern& p)
     human->setProperty ("amount", p.humanize);
     human->setProperty ("seed", (juce::int64) p.humanizeSeed);
     root->setProperty ("humanize", human);
+
+    if (! p.tempoMap.empty())   // live tempo relative to the song tempo, only when there is one
+    {
+        juce::Array<juce::var> points;
+        for (auto& t : p.tempoMap)
+        {
+            auto* to = new juce::DynamicObject();
+            to->setProperty ("pos", rationalText (t.pos));
+            // 9 decimals: they come back from the file exactly (JSON keeps 15), the error over a whole song stays
+            // far below a microsecond
+            to->setProperty ("factor", std::round (t.factor * 1.0e9) / 1.0e9);
+            points.add (to);
+        }
+        root->setProperty ("tempoMap", points);
+    }
 
     juce::Array<juce::var> layers;
     for (auto& l : p.layers)
@@ -182,6 +206,28 @@ bool patternFromJson (const juce::var& json, hz::Pattern& p, juce::String& error
 
     p.humanize = (float) (double) json["humanize"]["amount"];
     p.humanizeSeed = (std::uint32_t) (juce::int64) json["humanize"]["seed"];
+
+    if (const auto& map = json["tempoMap"]; ! map.isVoid())
+    {
+        auto* points = map.getArray();
+        if (points == nullptr)
+        {
+            error = "Tempo-Karte ungültig"_u;   // a damaged map, not silently a steady tempo
+            return false;
+        }
+        for (auto& t : *points)
+        {
+            hz::TempoPoint point;
+            const auto factor = t["factor"];
+            if (! parseRational (t["pos"].toString(), point.pos) || ! (factor.isDouble() || factor.isInt() || factor.isInt64()))
+            {
+                error = "Tempopunkt ungültig: "_u + t["pos"].toString();
+                return false;
+            }
+            point.factor = (double) factor;
+            p.tempoMap.push_back (point);
+        }
+    }
 
     if (auto* layers = json["layers"].getArray())
         for (auto& l : *layers)

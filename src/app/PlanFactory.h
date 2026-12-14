@@ -33,6 +33,7 @@ struct PlanInfo
     std::vector<hz::PlanBar> bars;       // copy for the beat display
     std::vector<hz::PlanEvent> events;
     std::vector<SongSpan> spans;         // songs only: parts and repeats
+    hz::TempoMap tempoMap;               // the plan's live tempo (identity: steady)
 };
 
 // Gives every plan a unique tag (sent along with it) and keeps its PlanInfo, so the display always

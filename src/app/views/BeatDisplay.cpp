@@ -111,7 +111,7 @@ void BeatDisplay::paintHits (juce::Graphics& g, juce::Rectangle<int> hitArea, co
         g.fillRect (juce::Rectangle<float> (mid - 0.5f, (float) area.getY(), 1.0f, 8.0f));
     }
 
-    const double msPerQuarter = view->msPerQuarter();
+    const double msPerQuarter = view->msPerQuarter();   // per base quarter: distances in time go over view->tauAt
     auto isOffGrid = [&] (double pos)
     {
         const double sixteenths = (pos - bar.start) / (qpp / 4.0);
@@ -119,7 +119,7 @@ void BeatDisplay::paintHits (juce::Graphics& g, juce::Rectangle<int> hitArea, co
     };
     // milliseconds since a hit was heard (flam main strokes come a little later)
     double nowQ = -1.0;
-    auto sinceMs = [&] (const hz::PlanEvent& e) { return (nowQ - e.pos) * msPerQuarter - e.extraDelayMs; };
+    auto sinceMs = [&] (const hz::PlanEvent& e) { return (view->tauAt (nowQ) - view->tauAt (e.pos)) * msPerQuarter - e.extraDelayMs; };
 
     if (view->live)
     {
@@ -146,7 +146,9 @@ void BeatDisplay::paintHits (juce::Graphics& g, juce::Rectangle<int> hitArea, co
         if (e.pos < bar.start - 1.0e-9 || e.pos >= bar.start + bar.length - 1.0e-9)
             continue;
 
-        const float x = xFor (e.pos) + (float) (e.extraDelayMs / msPerQuarter / qpp) * cell;   // flam main stroke slightly later
+        // flam main stroke slightly later: its delay in ms along the playback axis (the live tempo may change there)
+        const double delayQ = view->qAt (view->tauAt (e.pos) + e.extraDelayMs / msPerQuarter) - e.pos;
+        const float x = xFor (e.pos) + (float) (delayQ / qpp) * cell;
         const float cy = (float) area.getY() + (laneOf (e.voice) + 0.5f) * rowH;
         const double since = sinceMs (e);
         const bool lit = view->live && since >= 0.0 && since < litMs;

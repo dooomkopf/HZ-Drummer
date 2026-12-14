@@ -22,5 +22,7 @@ struct ExportTimeline
     double musicEnd = 0.0;                   // quarters: where the last pass ends and the ringing out begins
 };
 
-// tailSeconds: how long the empty bars after the music last at this tempo (at least)
+// tailSeconds: how long the empty bars after the music last at this tempo (at least). A source with a tempo map
+// (live recordings) passes it on: the count-in in the factor of the first bar of the span, each pass with the map of
+// its range (the factor that holds at its start comes along), the silent bars in the factor the music ended in.
 ExportTimeline makeExportTimeline (const hz::PatternPlan& source, const ExportSpan&, double tempo, double tailSeconds);

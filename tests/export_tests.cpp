@@ -1,5 +1,5 @@
-// Tests for the export button: the timeline (count-in, repeats, loop range, silent bars), the MIDI file (notes, tempo,
-// time signatures, ticks) and the sound through a small made-up kit into WAV, FLAC and, where libmp3lame is there, MP3.
+// Tests for the export button: the timeline (count-in, repeats, loop range, silent bars, a tempo map), the MIDI file
+// (notes, tempo, time signatures, ticks, tempo events of a live tempo) and the sound through a small made-up kit into WAV, FLAC and, where libmp3lame is there, MP3.
 #include "app/AudioExport.h"
 #include "app/ExportPlan.h"
 #include "app/Loudness.h"
@@ -163,6 +163,103 @@ namespace
         CHECK (lateNotes == 1);
     }
 
+    bool waitFor (ExportJob&);
+
+    // the same two bars with a live tempo: the second bar at half the song tempo
+    hz::PatternPlan twoBarsLive()
+    {
+        auto p = hz::parseTabs ("name: Live\nid: user.live\ngrid: 1/4\n"
+                                "bd | x . x . | x . x . |\nsn | . x . x | . x . x |\n").patterns[0];
+        p.humanize = 0.0f;
+        p.tempoMap = { { hz::Rational (4), 0.5 } };
+        return hz::buildPlan (p);
+    }
+
+    // a tempo map goes along: count-in, passes, a range, the silent bars; the MIDI file plays every hit when the player does
+    void testTempoMap (const juce::File& dir)
+    {
+        const auto source = twoBarsLive();
+        ExportSpan span;
+        span.repeats = 2;
+        span.countIn = true;
+        const auto t = makeExportTimeline (source, span, 120.0, 4.0);
+        CHECK (t.plan != nullptr);
+        if (t.plan == nullptr)
+            return;
+        const auto& map = t.plan->tempoMap;
+        CHECK (map.factorAt (1.0) == 1.0 && map.factorAt (5.0) == 1.0 && map.factorAt (9.0) == 0.5);   // count-in, pass 1
+        CHECK (map.factorAt (13.0) == 1.0 && map.factorAt (17.0) == 0.5 && map.factorAt (21.0) == 0.5); // pass 2, silent bars
+        CHECK (std::abs (map.tauAt (t.musicEnd) - (4.0 + 2 * (4.0 + 8.0))) < 1e-9);   // each pass: 4 + 4 / 0.5 base quarters
+        CHECK (t.plan->length >= t.musicEnd + 4.0 - 1e-9);   // 4 s at 120 BPM x 0.5: 4 quarters of silent bars at least
+        CHECK (std::abs (t.plan->events.front().tau - 4.0) < 1e-9 && std::abs (t.plan->bars.back().tauEnd - t.plan->tauLength) < 1e-9);
+
+        ExportSpan range;   // the second bar only: the count-in clicks at its tempo
+        range.from = 4.0;
+        range.to = 8.0;
+        range.countIn = true;
+        const auto r = makeExportTimeline (source, range, 120.0, 0.0);
+        CHECK (r.plan != nullptr && r.plan->tempoMap.factorAt (1.0) == 0.5 && r.plan->tempoMap.factorAt (5.0) == 0.5);
+
+        const auto file = dir.getChildFile ("live.mid");
+        CHECK (writeMidiExport (t, 120.0, "Live", file).isEmpty());
+        juce::MidiFile midi;
+        juce::FileInputStream in (file);
+        CHECK (in.openedOk() && midi.readFrom (in) && midi.getNumTracks() == 2);
+        if (midi.getNumTracks() != 2)
+            return;
+        juce::MidiMessageSequence tempos;
+        midi.findAllTempoEvents (tempos);
+        CHECK (tempos.getNumEvents() == 4);   // 120 BPM, 60 at bar 2, 120 at the second pass, 60 at its bar 2
+        if (tempos.getNumEvents() == 4)
+        {
+            CHECK (std::abs (tempos.getEventPointer (1)->message.getTempoSecondsPerQuarterNote() - 1.0) < 1e-6);
+            CHECK (std::abs (tempos.getEventPointer (1)->message.getTimeStamp() - 8 * 1920) < 0.5);
+            CHECK (std::abs (tempos.getEventPointer (2)->message.getTimeStamp() - 12 * 1920) < 0.5);
+        }
+        std::vector<double> ticks, played;
+        for (int i = 0; i < midi.getTrack (1)->getNumEvents(); ++i)
+            if (const auto& m = midi.getTrack (1)->getEventPointer (i)->message; m.isNoteOn() && m.getNoteNumber() > 34)
+                ticks.push_back (m.getTimeStamp());
+        for (const auto& e : t.plan->events)
+            played.push_back (e.tau * 0.5);   // seconds at 120 BPM
+        CHECK (ticks.size() == played.size() && ticks.size() == 16);
+        CHECK (ticks.size() > 4 && std::abs (ticks[4] - 8 * 1920) < 0.5);   // bar 2 of pass 1 starts on its written beat
+        midi.convertTimestampTicksToSeconds();
+        std::vector<double> heard;
+        for (int i = 0; i < midi.getTrack (1)->getNumEvents(); ++i)
+            if (const auto& m = midi.getTrack (1)->getEventPointer (i)->message; m.isNoteOn() && m.getNoteNumber() > 34)
+                heard.push_back (m.getTimeStamp());
+        double worst = 0.0;
+        for (size_t i = 0; i < std::min (heard.size(), played.size()); ++i)
+            worst = std::max (worst, std::abs (heard[i] - played[i]));
+        CHECK (heard.size() == played.size() && worst < 0.001);   // every hit when the player plays it (1 ms)
+
+        // the sound: 2 bars, the second at half tempo: 2 s + 4 s of music, then the last snare rings out
+        const auto kit = smallKit();
+        mix::Settings mixer {};
+        for (int ch = 0; ch < mix::NumChannels; ++ch)
+            mixer[(size_t) ch] = { mix::defaultDb (ch), false, false };
+        ExportJob::Request req;
+        req.format = ExportJob::Format::Wav;
+        req.tempo = 120.0;
+        req.timeline = makeExportTimeline (source, {}, 120.0, 4.0);
+        req.mix = mix::pack (mixer);
+        req.kit = &kit;
+        req.title = "Live";
+        req.file = ExportJob::uniqueFile (dir, "Live", req.format);
+        ExportJob job (std::move (req));
+        CHECK (waitFor (job) && job.error().isEmpty());
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (job.file()));
+        CHECK (reader != nullptr);
+        if (reader != nullptr)
+        {
+            const double seconds = (double) reader->lengthInSamples / reader->sampleRate;
+            CHECK (seconds > 6.05 && seconds < 6.6);
+        }
+    }
+
     void testLoudness()
     {
         // EBU Tech 3341, case 1: a 1 kHz sine at -23 dBFS on both channels measures -23 LUFS
@@ -284,6 +381,41 @@ namespace
             }
         }
 
+        // a last hit at the very end, 100 ms laid back + 12 ms humanized: the end waits for it (issue #9)
+        {
+            hz::PatternPlan late;
+            late.length = 4.0;
+            late.bars.push_back ({ 0.0, 4.0, hz::Meter::make (4, 4), 0, false });
+            hz::PlanEvent hit;
+            hit.pos = 3.995;
+            hit.voice = { hz::Instrument::Snare, hz::Articulation::Normal };
+            hit.extraDelayMs = 112.0f;
+            late.events.push_back (hit);
+            hz::applyTempoMap (late);
+            ExportJob::Request r;
+            r.format = ExportJob::Format::Wav;
+            r.tempo = 320.0;   // the bar lasts 750 ms, the hit sounds at 861 ms (111 ms after the end of the music)
+            r.timeline = makeExportTimeline (late, {}, 320.0, 4.0);
+            r.mix = mix::pack (mixer);
+            r.kit = &kit;
+            r.title = "Spät"_u;
+            r.file = ExportJob::uniqueFile (dir, r.title, r.format);
+            ExportJob job (std::move (r));
+            CHECK (waitFor (job) && job.error().isEmpty());
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (job.file()));
+            CHECK (reader != nullptr);
+            if (reader != nullptr)
+            {
+                const int n = (int) reader->lengthInSamples;
+                juce::AudioBuffer<float> audio (2, n);
+                reader->read (&audio, 0, n, 0, true, true);
+                const int at = (int) (0.862 * reader->sampleRate);
+                CHECK (n > at + 4800 && audio.getMagnitude (0, at, 4800) > 0.01f);   // the snare is there and rings
+            }
+        }
+
         // the same name again: a second version, nothing overwritten
         const auto first = ExportJob::uniqueFile (dir, "Test", ExportJob::Format::Wav);
         CHECK (first.getFileName() == "Test-v2.wav");
@@ -300,6 +432,7 @@ void runExportTests()
     testMidi (dir);
     testLoudness();
     testAudio (dir);
+    testTempoMap (dir);
     if (juce::SystemStats::getEnvironmentVariable ("HZ_EXPORT_KEEP", {}).isNotEmpty())   // to listen or check with ffprobe
         std::printf ("Export-Testdateien: %s\n", dir.getFullPathName().toRawUTF8());
     else

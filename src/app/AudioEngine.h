@@ -56,7 +56,10 @@ public:
     void setKit (const hz::DrumKit* kit)          { kitForAudio = kit; }
     const hz::DrumKit* kitInUse() const           { return kitInUseByAudio.load(); }
     double deviceSampleRate() const               { return deviceRate.load(); }
-    void seek (double quarters)                   { seekTarget = quarters; ++seekSerial; }   // in the playing plan
+    // in the playing plan, or in the plan sent last: the seek belongs to it and is dropped if a newer plan replaces it
+    // before it plays (sendPlan B, seek, sendPlan C: C starts at its beginning)
+    // odd serial while the request is being written: the audio thread never takes half of two requests
+    void seek (double quarters)                   { ++seekSerial; seekTarget = quarters; seekAfterPlan = planRequests; ++seekSerial; }
     // the loop range in the playing plan (quarters, on bar lines); both ends travel in one atomic word
     void setLoopRange (double startQuarters, double endQuarters) { loopRange = packRange ((float) startQuarters, (float) endQuarters); }
     void clearLoopRange()                         { loopRange = packRange (-1.0f, -1.0f); }
@@ -98,7 +101,7 @@ private:
     }
     std::atomic<std::uint64_t> loopRange { packRange (-1.0f, -1.0f) };
     std::uint64_t appliedLoopRange = packRange (-1.0f, -1.0f);   // [Audio]
-    std::atomic<std::uint32_t> seekSerial { 0 };   // incremented per request; the audio thread compares
+    std::atomic<std::uint32_t> seekSerial { 0 };   // +2 per request (odd while written); the audio thread compares
     std::atomic<std::uint64_t> previewRequest { 0 };   // request number << 32 | voice and velocity of previewVoice
     std::uint32_t previewCount = 0;                     // message thread
     static_assert (std::atomic<std::uint64_t>::is_always_lock_free);
@@ -106,8 +109,14 @@ private:
 
     juce::AbstractFifo planFifo { 16 };
     std::array<const hz::PatternPlan*, 16> planQueue {};
+    std::array<std::uint32_t, 16> planNumbers {};                // per queue slot: the plan's number (planRequests)
+    std::uint32_t planRequests = 0;                              // [UI] sendPlan calls so far: numbers the plans
+    std::uint32_t unsentNumber = 0;                              // [UI] the number of unsentPlan
+    std::atomic<std::uint32_t> seekAfterPlan { 0 };              // the plan a seek belongs to (planRequests at the seek)
+    std::uint32_t appliedPlanNumber = 0;                         // [Audio] the number of the plan handed to the player last
     std::vector<std::unique_ptr<hz::PatternPlan>> ownedPlans;   // UI side owns every plan
     std::unique_ptr<hz::PatternPlan> unsentPlan;                // newest plan if the queue was full
+    const hz::PatternPlan* unsentRetry = nullptr;               // [UI] sendPlan is retrying unsentPlan (keeps its number)
 
     // audio -> UI
     juce::AbstractFifo displayFifo { 256 };

@@ -83,6 +83,15 @@ private:
                   std::int64_t blockStart, double samplesPerQuarter, PlayEvent* events, int maxEvents, int& numEvents,
                   PulseEvent* pulses, int maxPulses, int& numPulses);
     std::int64_t sampleAt (double q, double samplesPerQuarter) const;
+    void seekTau (double tau);   // seek() on the playback axis
+
+    // The playback axis (see TempoMap): all positions inside the player (anchorQ, floorQ, loopFrom/To, startAt,
+    // endQ ...) are base quarters. Without a tempo map these are the written quarters themselves, bit for bit
+    // as before; with one, the tau fields of the plan. Quarters from outside (seek, loop range) are converted.
+    bool mapped() const { return ! current->tempoMap.isIdentity(); }
+    double planLength() const { return mapped() ? current->tauLength : current->length; }
+    double tauOf (const PlanEvent& e) const { return mapped() ? e.tau : e.pos; }
+    double barTauEnd (const PlanBar& b) const { return mapped() ? b.tauEnd : b.start + b.length; }
     double humanizedPos (const PlanEvent&) const;
     float humanizedVelocity (const PlanEvent&) const;
 
@@ -93,11 +102,11 @@ private:
     const PatternPlan* current = nullptr;
     const PatternPlan* pending = nullptr;
     bool seamless = false;   // pending replaces current in place (same id and length)
-    double pendingStart = -1.0;   // seek() while a plan waits: where that plan starts (-1 = at 0)
+    double pendingStart = -1.0;   // seek() while a plan waits: where that plan starts, in written quarters (-1 = at 0)
     std::array<const PatternPlan*, 32> retired {};
     int numRetired = 0;
 
-    // Transport: integer sample counter plus anchor. Position in the pattern (quarters) at sample s:
+    // Transport: integer sample counter plus anchor. Position in the pattern (base quarters) at sample s:
     //   q(s) = anchorQ + (s - anchorSample) / samplesPerQuarter
     // The anchor is only reset on tempo changes and at the pattern start -> no rounding drift,
     // every hit falls into exactly one block.
@@ -124,8 +133,17 @@ private:
     std::int64_t floorSample = 0;
     double floorQ = 0.0;
     bool floorKeepsWritten = true;
+    // A floor set where hits had been handed out (a tempo change, a pause): which hits are done is decided by the
+    // rounding that placed them, sample = anchor + llround ((q - floorAnchorQ) * floorSpq) < floorCount, not by
+    // q < floorQ: a hit exactly half a sample before the floor could land one ULP on the wrong side and be lost.
+    bool floorByRounding = false;
+    double floorAnchorQ = 0.0, floorSpq = 0.0;
+    std::int64_t floorCount = 0;
     double pauseFloor = 0.0;          // stop(): the floor to go on with (what had been handed out up to the pause)
     bool pauseKeepsWritten = false;
+    bool pauseByRounding = false;     // ... and its rounding test (see floorByRounding)
+    double pauseAnchorQ = 0.0, pauseSpq = 0.0;
+    std::int64_t pauseCount = 0;
     bool resuming = false;            // the next start() continues the paused pass (no seek, no new plan in between):
                                       // its pass count, humanize tempo and range state stay, so nothing moves
 };

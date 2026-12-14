@@ -54,19 +54,21 @@ void MainComponent::arrangerUpdate (const Song& song)
 {
     if (! arranging.has_value())
         return;
-    const auto* before = plans.latest();
+    // compared with the plan that is heard (a waiting one may be replaced, and its seek with it)
+    const auto* before = hasShown && control.play ? plans.find (shown.planTag) : plans.latest();
     const double oldLength = before != nullptr && ! before->bars.empty() ? before->bars.back().start + before->bars.back().length : 0.0;
+    const hz::TempoMap oldTempo = before != nullptr ? before->tempoMap : hz::TempoMap();
     const int bar = view.hasPosition() ? view.bar : 0;
 
     arranging = song;
     sendCurrentPlan();
 
-    // Playing with the same length: the player continues in place by itself. Otherwise, and
-    // always while paused (a new plan would start at 0), go on at the same bar (clamped).
+    // Playing with the same length and tempo map: the player continues in place by itself (PatternPlayer::setNextPlan).
+    // Otherwise, and always while paused (a new plan would start at 0), go on at the same bar (clamped).
     if (const auto* info = plans.latest(); info != nullptr && ! info->bars.empty())
     {
         const double newLength = info->bars.back().start + info->bars.back().length;
-        if (! control.play || std::abs (newLength - oldLength) > 1.0e-9)
+        if (! control.play || std::abs (newLength - oldLength) > 1.0e-9 || info->tempoMap != oldTempo)
         {
             const int target = juce::jlimit (0, (int) info->bars.size() - 1, bar);
             engine.seek (info->bars[(size_t) target].start);

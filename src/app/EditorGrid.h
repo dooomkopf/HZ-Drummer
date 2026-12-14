@@ -99,16 +99,19 @@ public:
     }
 
     // how much later (ms) a hit sounds than its grid place: its swing plus its own offset (lag), at the tempo of
-    // the pattern, kept inside the loop as the player keeps it (a -100 ms on the first hit sounds at the start)
+    // the pattern, kept inside the loop as the player keeps it (a -100 ms on the first hit sounds at the start).
+    // With a live tempo map the ms run along its playback axis, as the player plays them.
     double shiftMs (hz::Rational pos, float lagMs) const
     {
         const auto& p = owner.pattern;
         if (p.tempo <= 0.0)
             return 0.0;
-        const double msPerQuarter = 60000.0 / p.tempo;
-        const double target = pos.toDouble() + hz::swingShift (p, pos) + (double) lagMs / msPerQuarter;
+        const auto map = hz::TempoMap::fromPoints (p.tempoMap);
+        const double msPerQuarter = 60000.0 / p.tempo;   // per base quarter
+        const double swung = pos.toDouble() + hz::swingShift (p, pos);
+        const double target = map.qAt (map.tauAt (swung) + (double) lagMs / msPerQuarter);
         const double inLoop = juce::jlimit (0.0, juce::jmax (0.0, p.lengthInQuarters().toDouble() - 1.0e-6), target);
-        return (inLoop - pos.toDouble()) * msPerQuarter;
+        return (map.tauAt (inLoop) - map.tauAt (pos.toDouble())) * msPerQuarter;
     }
 
     // how far a hit is drawn from its grid place: where it sounds minus where it is clicked
@@ -117,7 +120,9 @@ public:
         const double ms = shiftMs (pos, lagMs);
         if (ms == 0.0)
             return 0.0f;
-        return xForQuarters (pos.toDouble() + ms * owner.pattern.tempo / 60000.0) - xForPos (pos);
+        const auto& p = owner.pattern;
+        const auto map = hz::TempoMap::fromPoints (p.tempoMap);
+        return xForQuarters (map.qAt (map.tauAt (pos.toDouble()) + ms * p.tempo / 60000.0)) - xForPos (pos);
     }
 
     float xForPos (hz::Rational pos) const

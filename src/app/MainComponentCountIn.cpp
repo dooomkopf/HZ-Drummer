@@ -43,12 +43,16 @@ bool MainComponent::startWithCountIn()
 
     auto plan = makeMetronomePlan (info->bars[(size_t) bar].meter, MetronomeSound::Click);
     plan->bars.front().click = true;   // clicks although the selection is a pattern, not the metronome
+    // in the live tempo of where we start (a tempo map): the clicks lead into the first bar at its own pace
+    plan->tempoMap = hz::TempoMap::fromPoints ({ { hz::Rational (0), info->tempoMap.factorAt (info->bars[(size_t) bar].start) } });
+    hz::applyTempoMap (*plan);
+    const double resume = info->bars[(size_t) bar].start;   // read now: registerPlan may let the heard plan go
     PlanInfo countInfo;
     countInfo.title = "Einzählen"_u;
     countInfo.patternId = "countin";
     plans.registerPlan (*plan, meters, std::move (countInfo));
     countInTag = plans.latestTag();
-    countInResume = info->bars[(size_t) bar].start;
+    countInResume = resume;
     countInQueued = false;
     engine.sendPlan (std::move (plan));
 

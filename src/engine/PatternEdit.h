@@ -30,13 +30,14 @@ int moveLane (Pattern&, Voice from, Voice to);
 bool removeEvent (Pattern&, Voice, Rational pos);
 
 // Insert a bar after 'afterBar' (same meter/grid as that one); following hits shift back.
-// With copyContent the bar's hits are copied too.
+// With copyContent the bar's hits are copied too, and its live tempo (tempo map); without, the new bar goes on
+// in the tempo the bar before it ends in.
 void insertBar (Pattern&, int afterBar, bool copyContent);
 
-// Remove a bar (not the last remaining one); its hits are dropped, following hits shift forward
+// Remove a bar (not the last remaining one); its hits and tempo points are dropped, following ones shift forward
 bool removeBar (Pattern&, int bar);
 
-// Change a bar's meter. Hits that no longer fit are dropped; following bars shift.
+// Change a bar's meter. Hits and tempo points that no longer fit are dropped; following bars shift with their tempo.
 void setBarMeter (Pattern&, int bar, const Meter&);
 
 // Grid resolution of a bar (view only; existing hits stay where they are)
@@ -45,7 +46,7 @@ void setBarGrid (Pattern&, int bar, Rational grid);
 // Remove all hits of a voice in one bar
 void clearLane (Pattern&, int bar, Voice);
 
-// Bars [first, first + count) as a pattern of their own: hits shifted to start at 0, ids kept.
+// Bars [first, first + count) as a pattern of their own: hits and tempo map shifted to start at 0, ids kept.
 // The range is clamped to the pattern; an empty range gives the first bar.
 Pattern sliceBars (const Pattern&, int first, int count);
 

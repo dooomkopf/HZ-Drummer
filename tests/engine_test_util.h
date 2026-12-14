@@ -37,3 +37,4 @@ bd | x . x . x . x . |
 )";
 
 void runPlayerTests();   // engine_tests_player.cpp
+void runTempoTests();    // engine_tests_tempo.cpp

@@ -35,15 +35,19 @@ AudioEngine::Control AudioEngine::Control::unpack (std::uint64_t v)
 void AudioEngine::sendPlan (std::unique_ptr<hz::PatternPlan> plan)
 {
     unsentPlan.reset();   // a newer plan always replaces an older one that was not sent yet
+    const auto number = plan.get() == unsentRetry ? unsentNumber : ++planRequests;   // a retry keeps its number
+    unsentRetry = nullptr;
 
     const auto scope = planFifo.write (1);
     if (scope.blockSize1 == 0)
     {
+        unsentNumber = number;
         unsentPlan = std::move (plan);   // queue full: retry from collectRetiredPlans()
         return;
     }
 
     planQueue[(size_t) scope.startIndex1] = plan.get();
+    planNumbers[(size_t) scope.startIndex1] = number;
     ownedPlans.push_back (std::move (plan));
 }
 
@@ -59,7 +63,10 @@ void AudioEngine::collectRetiredPlans()
     for (int i = 0; i < scope.blockSize2; ++i) release (retireQueue[(size_t) (scope.startIndex2 + i)]);
 
     if (unsentPlan != nullptr)
+    {
+        unsentRetry = unsentPlan.get();
         sendPlan (std::move (unsentPlan));
+    }
 }
 
 void AudioEngine::popDisplayEvents (std::vector<DisplayEvent>& out)
@@ -110,18 +117,39 @@ void AudioEngine::process (float* left, float* right, int numSamples)
     kitInUseByAudio = sampler.getKit();
     const bool samplesOk = sampler.getKit() != nullptr && std::abs (sampler.getKit()->sampleRate - sampleRate) < 0.5;
 
-    // A seek is read before the plans and applied after them: seen here, the plan sent right before it is seen
-    // too (sendPlan, then seek), so the jump lands in that plan and not in the one it replaces.
+    // A seek is read before the plans: seen here, the plan sent right before it is seen too (sendPlan, then seek).
+    // It belongs to exactly that plan (seekAfterPlan): it is applied as soon as that plan is with the player, before
+    // a newer plan can replace it (which then drops it, PatternPlayer::setNextPlan); a plan not here yet (queue full)
+    // is waited for; a plan that never came (replaced while unsent) takes the seek with it.
     const auto seekNow = seekSerial.load();
     const auto seekTo = seekTarget.load();
+    const auto seekAfter = seekAfterPlan.load();
+    // a seek being written (odd serial) or written while these were read could have mixed its parts in:
+    // take it in the next block
+    bool seekDone = seekNow == appliedSeek || (seekNow & 1u) != 0 || seekSerial.load() != seekNow;
+    auto applySeek = [&]
+    {
+        player.seek (seekTo);
+        appliedSeek = seekNow;
+        seekDone = true;
+    };
+    if (! seekDone && appliedPlanNumber == seekAfter)
+        applySeek();   // its plan is with the player already
 
     // New plans: the newest wins, the player hands back skipped ones. Only take as many as can
     // safely be returned (minus one reserve slot for the switch at the loop end).
     {
         const int room = std::min (player.freeRetireSlots(), (int) retireBacklog.size() - retireBacklogSize) - 1;
         const auto scope = planFifo.read (juce::jlimit (0, planFifo.getNumReady(), room));
-        for (int i = 0; i < scope.blockSize1; ++i) player.setNextPlan (planQueue[(size_t) (scope.startIndex1 + i)]);
-        for (int i = 0; i < scope.blockSize2; ++i) player.setNextPlan (planQueue[(size_t) (scope.startIndex2 + i)]);
+        const int count = scope.blockSize1 + scope.blockSize2;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto slot = (size_t) (i < scope.blockSize1 ? scope.startIndex1 + i : scope.startIndex2 + i - scope.blockSize1);
+            player.setNextPlan (planQueue[slot]);
+            appliedPlanNumber = planNumbers[slot];
+            if (! seekDone && appliedPlanNumber == seekAfter && i + 1 < count)
+                applySeek();   // into its own plan, before the next one replaces it
+        }
     }
 
     const auto c = Control::unpack (control.load());
@@ -131,11 +159,10 @@ void AudioEngine::process (float* left, float* right, int numSamples)
         if (c.play) player.start(); else player.stop();
         appliedGeneration = c.generation;
     }
-    if (seekNow != appliedSeek)
-    {
-        player.seek (seekTo);
-        appliedSeek = seekNow;
-    }
+    if (! seekDone && appliedPlanNumber == seekAfter)
+        applySeek();   // its plan came last in this block (after the transport, as before)
+    else if (! seekDone && (std::int32_t) (appliedPlanNumber - seekAfter) > 0)
+        appliedSeek = seekNow;   // its plan was replaced before it was sent: the seek is dropped with it
     if (const auto range = loopRange.load(); range != appliedLoopRange)
     {
         appliedLoopRange = range;

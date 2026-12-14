@@ -8,6 +8,15 @@ execute_process(COMMAND git rev-list --count HEAD
                 RESULT_VARIABLE RESULT
                 ERROR_QUIET)
 if(NOT RESULT EQUAL 0 OR COMMITS STREQUAL "")
+    # the working copy has no git of its own: the repo is the clone HZ-Drummer-git inside it
+    execute_process(COMMAND git rev-list --count HEAD
+                    WORKING_DIRECTORY ${SOURCE_DIR}/HZ-Drummer-git
+                    OUTPUT_VARIABLE COMMITS
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    RESULT_VARIABLE RESULT
+                    ERROR_QUIET)
+endif()
+if(NOT RESULT EQUAL 0 OR COMMITS STREQUAL "")
     set(COMMITS "0")   # no git (source archive): still builds
 endif()
 

@@ -276,7 +276,7 @@ void MainComponent::previewPattern (int index)
         beforePreview.audition = audition;
         beforePreview.arranging = arranging;
         beforePreview.wasPlaying = control.play;
-        beforePreview.tempoTenths = control.tempoTenths;
+        beforePreview.wantedTempo = wantedTempo;   // as asked for: a tempo map may have limited the one playing
         beforePreview.bar = view.hasPosition() ? view.bar : -1;
         audition = Audition::Menu;
     }
@@ -297,7 +297,7 @@ void MainComponent::cancelPreview()
     audition = beforePreview.audition;
     arranging = beforePreview.arranging;
     menuPreviewIndex = -1;
-    setTempo (beforePreview.tempoTenths / 10.0);
+    setTempo (beforePreview.wantedTempo);   // limited again by the plan sent next, if its map needs it
     sendCurrentPlan();
 
     // back to the bar it was at (the seek lands in the plan just sent, see PatternPlayer::seek)

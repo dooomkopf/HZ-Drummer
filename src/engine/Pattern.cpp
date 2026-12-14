@@ -128,6 +128,19 @@ std::string Pattern::validate() const
     if (! (tempo >= 20.0 && tempo <= 400.0))
         return "Tempo außerhalb 20..400";
 
+    if (tempoMap.size() > maxEvents)
+        return "zu viele Tempopunkte";
+    for (size_t i = 0; i < tempoMap.size(); ++i)
+    {
+        const auto& t = tempoMap[i];
+        if (t.pos < Rational (0) || t.pos >= len || t.pos.den > maxDenominator)
+            return "Tempopunkt außerhalb des Patterns";
+        if (i > 0 && ! (tempoMap[i - 1].pos < t.pos))
+            return "Tempopunkte nicht aufsteigend";
+        if (! (t.factor >= TempoMap::minFactor && t.factor <= TempoMap::maxFactor))
+            return "Tempofaktor außerhalb 0,25..4";
+    }
+
     return {};
 }
 
@@ -173,7 +186,24 @@ PatternPlan buildPlan (const Pattern& p)
         }
 
     std::stable_sort (plan.events.begin(), plan.events.end(), [] (const PlanEvent& a, const PlanEvent& b) { return a.pos < b.pos; });
+    plan.tempoMap = TempoMap::fromPoints (p.tempoMap);
+    applyTempoMap (plan);
     return plan;
+}
+
+void applyTempoMap (PatternPlan& plan)
+{
+    const auto& map = plan.tempoMap;
+    for (auto& e : plan.events)
+        e.tau = map.tauAt (e.pos);   // after swing: the swung place is the written one
+    for (size_t i = 0; i < plan.bars.size(); ++i)
+    {
+        auto& b = plan.bars[i];
+        b.tauStart = map.tauAt (b.start);
+        // the end is computed from the next bar's start (the same value, so bar boundaries compare exactly)
+        b.tauEnd = map.tauAt (i + 1 < plan.bars.size() ? plan.bars[i + 1].start : plan.length);
+    }
+    plan.tauLength = map.tauAt (plan.length);
 }
 
 } // namespace hz

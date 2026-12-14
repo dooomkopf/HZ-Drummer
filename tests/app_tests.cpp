@@ -1,4 +1,6 @@
 #include "app/AlbumView.h"
+#include "app/AudioEngine.h"
+#include "app/views/PlaybackView.h"
 // Tests für die App-Schicht (JUCE): Pattern-Dateiformat
 #include "app/PatternIO.h"
 #include "app/EditorStyle.h"
@@ -36,6 +38,7 @@ static bool samePattern (const hz::Pattern& a, const hz::Pattern& b)
     if (a.bars.size() != b.bars.size() || a.layers.size() != b.layers.size()) return false;
     if (a.tempo != b.tempo || a.swing.subdivision != b.swing.subdivision || std::abs (a.swing.ratio - b.swing.ratio) > 1e-4f) return false;
     if (std::abs (a.humanize - b.humanize) > 1e-4f || a.humanizeSeed != b.humanizeSeed) return false;
+    if (a.tempoMap != b.tempoMap) return false;   // exact: the factors must come back bit for bit
     if (a.origin.parentId != b.origin.parentId || a.origin.parentRevision != b.origin.parentRevision) return false;
 
     for (size_t i = 0; i < a.bars.size(); ++i)
@@ -55,6 +58,82 @@ static bool samePattern (const hz::Pattern& a, const hz::Pattern& b)
                 return false;
     }
     return true;
+}
+
+// A seek belongs to the plan it was sent after: B sent, seek into its bar 2, then C before the audio thread ran:
+// C starts at its beginning (the seek was B's). Without C, B starts in its bar 2. Mode 2: B reached the audio
+// thread a block before the seek and C: the same.
+static void testSeekBelongsToItsPlan()
+{
+    auto make = [] (const char* tab, int tag)
+    {
+        auto plan = std::make_unique<hz::PatternPlan> (hz::buildPlan (hz::parseTabs (tab).patterns[0]));
+        plan->tag = tag;
+        return plan;
+    };
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        const bool withC = mode > 0;
+        AudioEngine engine;
+        engine.prepare (48000.0, 0);
+        AudioEngine::Control c;
+        c.tempoTenths = 600;   // a quarter = 48000 samples
+        c.play = true;
+        c.generation = 1;
+        engine.setControl (c);
+        std::vector<float> l (512), r (512);
+        engine.sendPlan (make ("name: A\ngrid: 1/4\nbd | x x x x |\n", 1));
+        engine.process (l.data(), r.data(), 512);
+
+        engine.sendPlan (make ("name: B\ngrid: 1/4\nbd | x x x x | x x x x |\n", 2));
+        if (mode == 2)
+            engine.process (l.data(), r.data(), 512);   // B waits in the player
+        engine.seek (4.0);
+        if (withC)
+            engine.sendPlan (make ("name: C\ngrid: 1/4\nsn | x x x x | x x x x |\n", 3));
+        for (int i = 0; i < 400; ++i)   // past the end of A (192000 samples)
+            engine.process (l.data(), r.data(), 512);
+
+        std::vector<AudioEngine::DisplayEvent> shown;
+        engine.popDisplayEvents (shown);
+        const auto next = std::find_if (shown.begin(), shown.end(), [] (const AudioEngine::DisplayEvent& e) { return e.planTag != 1; });
+        CHECK (next != shown.end());
+        if (next != shown.end())
+            CHECK (withC ? next->planTag == 3 && next->bar == 0 : next->planTag == 2 && next->bar == 1);
+        engine.collectRetiredPlans();
+    }
+}
+
+// The displays follow the live tempo: progress inside a pulse and the BPM shown come from the tempo map
+static void testViewFollowsTempoMap()
+{
+    auto p = hz::parseTabs ("name: Live\ngrid: 1/4\nbd | x x x x |\n").patterns[0];
+    p.tempoMap = { { hz::Rational (2), 2.0 } };   // from quarter 3 on twice as fast
+    PlanInfo info;
+    const auto plan = hz::buildPlan (p);
+    info.bars = plan.bars;
+    info.tempoMap = plan.tempoMap;
+
+    PlaybackView v;
+    v.live = true;
+    v.tempo = 60.0;   // a base quarter = 1000 ms
+    v.plan = &info;
+    v.meter = info.bars[0].meter;
+    v.bar = 0;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+
+    v.pulse = 1;                   // the second quarter, at the song tempo: 250 ms in = a quarter of it
+    v.pulseTimeMs = now - 250.0;
+    CHECK (std::abs (v.pulsePhase() - 0.25) < 0.02);
+    CHECK (std::abs (v.tempoNow() - 60.0) < 1.0e-9);
+
+    v.pulse = 2;                   // the third quarter, twice as fast: 250 ms in = half of it
+    v.pulseTimeMs = juce::Time::getMillisecondCounterHiRes() - 250.0;
+    CHECK (std::abs (v.pulsePhase() - 0.5) < 0.02);
+    CHECK (std::abs (v.tempoNow() - 120.0) < 1.0e-9);
+
+    v.plan = nullptr;              // no plan: the control tempo as before
+    CHECK (v.tempoNow() == 60.0);
 }
 
 // Jedes Bibliotheks-Tab übersteht Tab -> Modell -> JSON -> Modell unverändert
@@ -110,6 +189,28 @@ static void testSaveLoadFile()
     CHECK (patternFromJson (juce::JSON::parse (juce::JSON::toString (patternToJson (lagged))), back, err) && samePattern (lagged, back));
     auto damaged = juce::JSON::toString (patternToJson (lagged)).replace ("\"lag\": -60.0", "\"lag\": \"kaputt\"");
     CHECK (damaged.contains ("kaputt") && ! patternFromJson (juce::JSON::parse (damaged), back, err));   // not silently 0
+
+    // live tempo: "tempoMap" only when there is one, the factors back exactly
+    auto live = p;
+    live.tempoMap = { { hz::Rational (0), 1.031234568 }, { hz::Rational (7, 4), 0.97 }, { hz::Rational (5), 1.1 } };
+    CHECK (live.validate().empty());
+    const auto liveJson = juce::JSON::toString (patternToJson (live));
+    CHECK (liveJson.contains ("\"tempoMap\"") && ! juce::JSON::toString (patternToJson (p)).contains ("tempoMap"));
+    CHECK (patternFromJson (juce::JSON::parse (liveJson), back, err) && samePattern (live, back));
+    auto fine = live;   // more than 9 decimals: rounded to 9 when written
+    fine.tempoMap[0].factor = 1.0312345678901234;
+    CHECK (patternFromJson (patternToJson (fine), back, err) && std::abs (back.tempoMap[0].factor - 1.031234568) < 1.0e-15);
+    auto badMap = liveJson.replace ("\"factor\": 0.97", "\"factor\": \"schnell\"");
+    CHECK (badMap.contains ("schnell") && ! patternFromJson (juce::JSON::parse (badMap), back, err));   // not silently steady
+    // damaged positions are refused, not read as something else ("1/2/3" was 1/2, "-" was 0)
+    for (const char* bad : { "1/2/3", "-", "/4", "1-2", "1/", "--1", "1/-2" })
+    {
+        auto broken = liveJson.replace ("\"pos\": \"7/4\"", "\"pos\": \"" + juce::String (bad) + "\"");
+        CHECK (broken.contains (juce::String ("\"") + bad + "\"") && ! patternFromJson (juce::JSON::parse (broken), back, err));
+    }
+    auto unsorted = live;
+    unsorted.tempoMap = { { hz::Rational (2), 1.1 }, { hz::Rational (1), 0.9 } };
+    CHECK (! patternFromJson (patternToJson (unsorted), back, err) && err.contains ("aufsteigend"));
 
     // kaputte Dateien werden abgelehnt, nicht übernommen
     auto bad = juce::File::createTempFile (".json");
@@ -458,6 +559,8 @@ int main (int argc, char* argv[])
     const auto tabDir = juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "library-src");
     testLibraryRoundTrip (tabDir);
     testSaveLoadFile();
+    testSeekBelongsToItsPlan();
+    testViewFollowsTempoMap();
     testFuzzySearch();
     testSharedSearch();
     testLibraryDeletion();

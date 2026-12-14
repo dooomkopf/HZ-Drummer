@@ -2,6 +2,7 @@
 
 #include "engine/Meter.h"
 #include "engine/Rational.h"
+#include "engine/TempoMap.h"
 
 #include <array>
 #include <cstdint>
@@ -108,6 +109,7 @@ struct Pattern
     Swing swing;
     float humanize = 0.3f;         // 0..1
     std::uint32_t humanizeSeed = 1;
+    std::vector<TempoPoint> tempoMap;   // live tempo relative to the song tempo; empty = steady tempo
     PatternOrigin origin;
 
     Rational lengthInQuarters() const;
@@ -130,6 +132,7 @@ struct PlanEvent
     float extraDelayMs = 0.0f;     // e.g. flam main hit after the grace note
     std::uint8_t part = 0;         // Sub-hit of the same event (flam: 0 grace note, 1 main hit)
     float humanize = 0.0f;         // humanize amount of the pattern this hit comes from (songs mix patterns)
+    double tau = 0.0;              // pos on the playback axis (base quarters, see TempoMap); set by applyTempoMap
 };
 
 struct PlanBar
@@ -139,6 +142,8 @@ struct PlanBar
     Meter meter;
     int meterTag = 0;              // assigned by the caller (e.g. index into the meter table)
     bool click = false;            // metronome click on the pulses of this bar (song "Klick" parts)
+    double tauStart = 0.0;         // start and end on the playback axis; set by applyTempoMap. tauEnd is
+    double tauEnd = 4.0;           // exactly the next bar's tauStart, so bar boundaries compare exactly
 };
 
 struct PatternPlan
@@ -150,9 +155,15 @@ struct PatternPlan
     float humanize = 0.0f;
     std::uint32_t seed = 1;
     int tag = -1;                  // assigned by the caller (e.g. index in the library)
+    TempoMap tempoMap;             // identity: the player uses pos/start/length, the tau fields are not read
+    double tauLength = 4.0;        // length on the playback axis; set by applyTempoMap
 };
 
 PatternPlan buildPlan (const Pattern&);
+
+// Fills the tau fields of events, bars and the plan from plan.tempoMap. Call it whenever a plan with a
+// map gets its final positions (buildPlan does; a song plan after joining its parts).
+void applyTempoMap (PatternPlan&);
 
 // How much later (in quarters) the pattern's swing plays an event at 'pos': only exact offbeats of the
 // swing subdivision move (the "und" of eighths, "e" and "a" of sixteenths; triplets stay untouched).

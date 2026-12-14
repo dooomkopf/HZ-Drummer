@@ -47,6 +47,8 @@ void PatternPlayer::setNextPlan (const PatternPlan* plan)
     if (plan == current || plan == pending)
         return;
 
+    if (pending != nullptr)
+        pendingStart = -1.0;   // a seek meant for the waiting plan does not carry over to the one replacing it
     retire (pending);
     pending = plan;
 
@@ -55,7 +57,8 @@ void PatternPlayer::setNextPlan (const PatternPlan* plan)
     else
         // the same pattern or song again (e.g. the editor's audition copy): take it over right
         // away and keep the position instead of starting over at the next bar end
-        seamless = plan->patternId == current->patternId && std::abs (plan->length - current->length) < 1.0e-9;
+        seamless = plan->patternId == current->patternId && std::abs (plan->length - current->length) < 1.0e-9
+                && plan->tempoMap == current->tempoMap;   // another tempo map: the same bar lies elsewhere in time
 }
 
 void PatternPlayer::applyPending()
@@ -67,7 +70,7 @@ void PatternPlayer::applyPending()
     pending = nullptr;
     resuming = false;
     // a new plan starts from its beginning, unless a seek already named a position in it
-    startAt = pendingStart >= 0.0 ? std::clamp (pendingStart, 0.0, std::max (0.0, current->length - 1.0e-9)) : 0.0;
+    startAt = pendingStart >= 0.0 ? std::clamp (current->tempoMap.tauAt (pendingStart), 0.0, std::max (0.0, planLength() - 1.0e-9)) : 0.0;
     pendingStart = -1.0;
 }
 
@@ -80,8 +83,12 @@ void PatternPlayer::seek (double quarters)
     }
     if (current == nullptr || current->length <= 0.0)
         return;
+    seekTau (current->tempoMap.tauAt (quarters));
+}
 
-    const double q = std::clamp (quarters, 0.0, std::nextafter (current->length, 0.0));
+void PatternPlayer::seekTau (double tau)
+{
+    const double q = std::clamp (tau, 0.0, std::nextafter (planLength(), 0.0));
     if (! playing)
     {
         startAt = q;
@@ -96,6 +103,7 @@ void PatternPlayer::seek (double quarters)
     floorSample = clock;
     floorQ = q;
     floorKeepsWritten = true;
+    floorByRounding = false;
 }
 
 void PatternPlayer::start()
@@ -104,7 +112,7 @@ void PatternPlayer::start()
     playing = true;
     clock = 0;
     anchorSample = 0;
-    anchorQ = current != nullptr ? std::clamp (startAt, 0.0, std::max (0.0, current->length - 1.0e-9)) : 0.0;
+    anchorQ = current != nullptr ? std::clamp (startAt, 0.0, std::max (0.0, planLength() - 1.0e-9)) : 0.0;
     floorSample = 0;
     if (resuming)
     {
@@ -112,11 +120,16 @@ void PatternPlayer::start()
         // same range state; nothing handed out before the pause comes again
         floorQ = pauseFloor;
         floorKeepsWritten = pauseKeepsWritten;
+        floorByRounding = pauseByRounding;
+        floorAnchorQ = pauseAnchorQ;
+        floorSpq = pauseSpq;
+        floorCount = pauseCount;
     }
     else
     {
         floorQ = anchorQ;   // a fresh start or a seek: its early hits are played on it
         floorKeepsWritten = true;
+        floorByRounding = false;
         loopSpq = sampleRate * 60.0 / tempo;
         loop = 0;
         rangePass = false;
@@ -131,16 +144,24 @@ void PatternPlayer::stop()
     // pause: remember the position so that the next start() continues here
     if (playing && current != nullptr && anchorSpq > 0.0)
     {
-        startAt = std::fmod (anchorQ + (double) (clock - anchorSample) / anchorSpq, current->length);
+        startAt = std::fmod (anchorQ + (double) (clock - anchorSample) / anchorSpq, planLength());
         if (clock > floorSample)
         {
             pauseFloor = startAt - 0.5 / anchorSpq;   // hits up to half a sample before the pause are out
             pauseKeepsWritten = false;
+            pauseByRounding = true;                   // ... decided by the rounding that placed them (see floorByRounding)
+            pauseAnchorQ = anchorQ;
+            pauseSpq = anchorSpq;
+            pauseCount = clock - anchorSample;
         }
         else
         {
             pauseFloor = floorQ;   // nothing handed out since the floor was set (a pass start or seek just before)
             pauseKeepsWritten = floorKeepsWritten;
+            pauseByRounding = floorByRounding;
+            pauseAnchorQ = floorAnchorQ;
+            pauseSpq = floorSpq;
+            pauseCount = floorCount;
         }
         resuming = true;
     }
@@ -149,9 +170,10 @@ void PatternPlayer::stop()
 
 void PatternPlayer::updateLoopRange()
 {
-    const double length = current != nullptr ? current->length : 0.0;
-    loopFrom = std::clamp (rangeStart, 0.0, length);
-    loopTo = std::clamp (rangeEnd, loopFrom, length);
+    // the range comes in quarters, the player runs on the playback axis
+    const double length = current != nullptr ? planLength() : 0.0;
+    loopFrom = current != nullptr ? std::clamp (current->tempoMap.tauAt (rangeStart), 0.0, length) : 0.0;
+    loopTo = current != nullptr ? std::clamp (current->tempoMap.tauAt (rangeEnd), loopFrom, length) : 0.0;
     if (rangeStart < 0.0 || loopTo <= loopFrom + 1.0e-9)
         loopFrom = loopTo = 0.0;
 }
@@ -163,15 +185,16 @@ double PatternPlayer::humanizedPos (const PlanEvent& e) const
     if (amount > 0.0)
         ms += maxHumanizeMs * amount * humanizeNoise (current->seed, e.eventId, loop, 2 * e.part);
 
-    const double q = e.pos + ms * 0.001 * sampleRate / loopSpq;
+    const double pos = tauOf (e);
+    const double q = pos + ms * 0.001 * sampleRate / loopSpq;   // ms -> base quarters: exact on the playback axis
 
     // never push past the pattern boundary: switch and count-in stay unambiguous; a hit of the loop range
     // stays inside the range, so its first beat is heard after every jump back
     // (a late hit never leaves the range at its end; an early one on its first beat only after a jump back,
     // on the way in it is heard early as written)
-    if (loopTo > loopFrom && e.pos >= loopFrom && e.pos < loopTo)
+    if (loopTo > loopFrom && pos >= loopFrom && pos < loopTo)
         return std::clamp (q, rangePass ? loopFrom : 0.0, std::nextafter (loopTo, loopFrom));
-    return std::clamp (q, 0.0, std::nextafter (current->length, 0.0));
+    return std::clamp (q, 0.0, std::nextafter (planLength(), 0.0));
 }
 
 float PatternPlayer::humanizedVelocity (const PlanEvent& e) const
@@ -202,7 +225,9 @@ void PatternPlayer::collect (std::int64_t from, std::int64_t to, std::int64_t lo
     // the pass (rounding or its delay would push it past the end).
     auto place = [&] (double pos, double q, std::int64_t& s)
     {
-        if (q < floorQ && ! (floorKeepsWritten && pos >= floorQ))
+        const bool handedOut = floorByRounding ? std::llround ((q - floorAnchorQ) * floorSpq) < floorCount
+                                               : q < floorQ && ! (floorKeepsWritten && pos >= floorQ);
+        if (handedOut)
             return false;
         s = std::min (std::max (sampleAt (q, samplesPerQuarter), floorSample), loopEnd - 1);
         return true;
@@ -210,11 +235,12 @@ void PatternPlayer::collect (std::int64_t from, std::int64_t to, std::int64_t lo
 
     for (const auto& e : current->events)
     {
-        if (! belongs (e.pos))
+        const double pos = tauOf (e);
+        if (! belongs (pos))
             continue;
         const double q = humanizedPos (e);
         std::int64_t s = 0;
-        if (place (e.pos, q, s) && s >= from && s < to && numEvents < maxEvents)
+        if (place (pos, q, s) && s >= from && s < to && numEvents < maxEvents)
             events[numEvents++] = { (int) (s - blockStart), e.voice, humanizedVelocity (e), e.limb };
     }
 
@@ -225,7 +251,7 @@ void PatternPlayer::collect (std::int64_t from, std::int64_t to, std::int64_t lo
         const double step = bar.meter.quartersPerPulse();
         for (int k = 0; k < bar.meter.numerator; ++k)
         {
-            const double q = bar.start + k * step;
+            const double q = mapped() ? current->tempoMap.tauAt (bar.start + k * step) : bar.start + k * step;
             std::int64_t s = 0;
             if (! belongs (q) || ! place (q, q, s))
                 continue;
@@ -252,7 +278,7 @@ void PatternPlayer::process (int numSamples, PlayEvent* events, int maxEvents, i
         applyPending();   // anchors stay: playback continues at the same position in the new plan
         seamless = false;
         if (jump)
-            seek (startAt);
+            seekTau (startAt);   // startAt is already on the playback axis
         startAt = 0.0;
     }
 
@@ -261,6 +287,7 @@ void PatternPlayer::process (int numSamples, PlayEvent* events, int maxEvents, i
     {
         if (anchorSpq > 0.0)
         {
+            const double handedQ = anchorQ;   // the anchor the old tempo placed its hits with
             anchorQ += (double) (clock - anchorSample) / anchorSpq;
             if (clock > anchorSample)
             {
@@ -269,6 +296,10 @@ void PatternPlayer::process (int numSamples, PlayEvent* events, int maxEvents, i
                 floorQ = anchorQ - 0.5 / anchorSpq;
                 floorSample = clock;
                 floorKeepsWritten = false;
+                floorByRounding = true;
+                floorAnchorQ = handedQ;
+                floorSpq = anchorSpq;
+                floorCount = clock - anchorSample;
             }
         }
         anchorSample = clock;
@@ -284,7 +315,7 @@ void PatternPlayer::process (int numSamples, PlayEvent* events, int maxEvents, i
     {
         // The pass ends at the plan end; a pending plan takes over already at the next bar end,
         // so that even a long song reacts to a new selection right away.
-        double endQ = current->length;   // where the pass ends, as written
+        double endQ = planLength();   // where the pass ends, as written
         double exactEnd = (double) anchorSample + (endQ - anchorQ) * samplesPerQuarter;
         bool planEnd = true, toRangeEnd = false;
         if (pending == nullptr && loopTo > loopFrom)
@@ -304,8 +335,8 @@ void PatternPlayer::process (int numSamples, PlayEvent* events, int maxEvents, i
             const double qFrom = anchorQ + (double) (from - anchorSample) / samplesPerQuarter;
             for (const auto& bar : current->bars)
             {
-                const double barEnd = bar.start + bar.length;
-                if (barEnd > qFrom + 1.0e-9 && barEnd < current->length - 1.0e-9)
+                const double barEnd = barTauEnd (bar);
+                if (barEnd > qFrom + 1.0e-9 && barEnd < planLength() - 1.0e-9)
                 {
                     endQ = barEnd;
                     exactEnd = (double) anchorSample + (barEnd - anchorQ) * samplesPerQuarter;
@@ -341,6 +372,7 @@ void PatternPlayer::process (int numSamples, PlayEvent* events, int maxEvents, i
         floorSample = loopEnd;
         floorQ = restart;
         floorKeepsWritten = true;
+        floorByRounding = false;
         startAt = 0.0;
         loopSpq = samplesPerQuarter;
         from = loopEnd;

@@ -31,7 +31,7 @@ void StatusPanels::paint (juce::Graphics& g)
     const auto& m = v.meter;
     drawPanel (g, area.removeFromLeft (colW), juce::String (m.numerator) + "/" + juce::String (m.denominator),
                m.numGroups == m.numerator ? juce::String ("Taktart") : "Taktart  " + juce::String (hz::groupingLabel (m)));
-    drawPanel (g, area.removeFromLeft (colW), juce::String ((int) std::round (v.tempo)), "BPM (Viertel)");
+    drawPanel (g, area.removeFromLeft (colW), juce::String ((int) std::round (v.tempoNow())), "BPM (Viertel)");   // live tempo included
 
     // bar: inside a song part "bar/length (repeat n/m)", inside a pattern "bar/length (loop n)", metronome: loop count
     juce::String barText ("-"), caption ("Takt");

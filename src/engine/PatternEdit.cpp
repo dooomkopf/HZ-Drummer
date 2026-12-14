@@ -179,6 +179,12 @@ void insertBar (Pattern& p, int afterBar, bool copyContent)
                 if (e.pos >= srcStart && e.pos < insertAt)
                     copies.push_back ({ l.id, e });
 
+    // the tempo map: a copied bar takes its live tempo along, an empty one goes on in the tempo of the bar before it
+    auto inner = sliceTempoPoints (p.tempoMap, srcStart, insertAt);
+    if (! copyContent)
+        inner = { { Rational (0), inner.empty() ? 1.0 : inner.back().factor } };
+    p.tempoMap = replaceTempoRange (p.tempoMap, insertAt, insertAt, len, inner, p.lengthInQuarters() + len);
+
     shiftAndCut (p, insertAt, len, Rational (1), Rational (0));   // empty cut range
     p.bars.insert (p.bars.begin() + afterBar + 1, source);
 
@@ -202,6 +208,7 @@ bool removeBar (Pattern& p, int bar)
     const Rational start = p.barStart (bar);
     const Rational len = p.bars[(size_t) bar].lengthInQuarters();
     shiftAndCut (p, start + len, Rational (0) - len, start, start + len);
+    p.tempoMap = replaceTempoRange (p.tempoMap, start, start + len, Rational (0), {}, p.lengthInQuarters() - len);
     p.bars.erase (p.bars.begin() + bar);
     return true;
 }
@@ -213,8 +220,13 @@ void setBarMeter (Pattern& p, int bar, const Meter& m)
 
     const Rational start = p.barStart (bar);
     const Rational oldLen = p.bars[(size_t) bar].lengthInQuarters();
+    const Rational oldTotal = p.lengthInQuarters();
     p.bars[(size_t) bar].meter = m;
     const Rational newLen = p.bars[(size_t) bar].lengthInQuarters();
+
+    // the tempo map: the bar keeps its points as far as it reaches, following bars shift with their tempo
+    const auto inner = sliceTempoPoints (p.tempoMap, start, start + std::min (oldLen, newLen));
+    p.tempoMap = replaceTempoRange (p.tempoMap, start, start + oldLen, newLen, inner, oldTotal - oldLen + newLen);
 
     // Hits beyond the new bar end are dropped, following bars shift by the difference
     shiftAndCut (p, start + oldLen, newLen - oldLen, start + newLen, start + oldLen);
@@ -257,6 +269,7 @@ Pattern sliceBars (const Pattern& p, int first, int count)
     out.bars.assign (p.bars.begin() + first, p.bars.begin() + first + count);
     const Rational start = p.barStart (first);
     const Rational end = p.barStart (first + count);
+    out.tempoMap = sliceTempoPoints (p.tempoMap, start, end);   // the tempo that holds at 'start' comes along
     for (auto& l : out.layers)
     {
         l.events.clear();

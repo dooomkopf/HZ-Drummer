@@ -16,7 +16,8 @@ namespace
     constexpr double settleSeconds = 0.3;    // stopped first, not written: the mixer's 20 ms smoothing settles
     constexpr double ringOutSeconds = 3.0;   // at most, after the music
     constexpr double fadeSeconds = 0.05;     // where the 3 s cut a sound that still rings
-    constexpr double quietSeconds = 0.1;     // below quietLevel this long: the end
+    constexpr double quietSeconds = 0.1;     // below quietLevel this long: the end ...
+    constexpr double lateSeconds = 0.125;    // ... but not before the latest hit: 100 ms laid back + 12 ms humanized
     constexpr float quietLevel = 1.0e-4f;    // -80 dBFS
     constexpr float peakDb = -1.0f;          // the loudest peak lifted to here (room for the MP3 encoder's overshoot)
     constexpr float maxGain = 16.0f;         // ... by at most +24 dB (an almost silent export is not blown up)
@@ -212,10 +213,12 @@ juce::String ExportJob::renderPass (const Sink& sink, float gain, float progress
     engine->setControl (control);   // starts at sample 0 of the plan
 
     const double samplesPerQuarter = rate * 60.0 / (control.tempoTenths / 10.0);
-    const auto musicEnd = (std::int64_t) std::llround (request.timeline.musicEnd * samplesPerQuarter);
+    // the engine plays on the playback axis: a tempo map (live recordings) stretches or shortens the music
+    const auto musicEnd = (std::int64_t) std::llround (request.timeline.plan->tempoMap.tauAt (request.timeline.musicEnd) * samplesPerQuarter);
     const auto hardEnd = musicEnd + (std::int64_t) (ringOutSeconds * rate);
     const auto fadeLength = (std::int64_t) (fadeSeconds * rate);
     const auto quietLength = (std::int64_t) (quietSeconds * rate);
+    const auto lateEnd = musicEnd + (std::int64_t) (lateSeconds * rate);
     std::int64_t rendered = 0, quietSince = -1;
     peak = 0.0f;
 
@@ -253,7 +256,7 @@ juce::String ExportJob::renderPass (const Sink& sink, float gain, float progress
         }
         rendered += len;
         fraction = juce::jmin (0.99f, progressFrom + (progressTo - progressFrom) * (float) rendered / (float) hardEnd);
-        if (quietSince >= 0 && rendered - quietSince >= quietLength)
+        if (quietSince >= 0 && rendered - quietSince >= quietLength && rendered >= lateEnd)
             break;
     }
     return {};

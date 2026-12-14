@@ -105,6 +105,9 @@ private:
     void publishControl();
     void togglePlay();
     void setTempo (double bpm);
+    double fittedTempo (double bpm) const;   // within 30..320 and, with a live tempo map, its reach within 20..400
+    double wantedTempo = 120.0;              // the tempo asked for (slider, tap, a pattern's own), before fittedTempo
+    void refitTempo();                       // the plans changed: the tempo asked for, as far as their maps allow
     void changeTempo (double delta) { setTempo (control.tempoTenths / 10.0 + delta); }
     void tapTempo();
     void selectMeter (int index);
@@ -249,7 +252,7 @@ private:
         Audition audition = Audition::None;
         std::optional<Song> arranging;
         bool wasPlaying = false;
-        int tempoTenths = 1200;
+        double wantedTempo = 120.0;   // the tempo asked for (wantedTempo), restored by cancelPreview
         int bar = -1;
     } beforePreview;
     Watermark watermark;

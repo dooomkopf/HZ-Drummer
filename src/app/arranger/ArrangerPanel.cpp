@@ -261,7 +261,8 @@ void ArrangerPanel::updateDetail()
         lengthText = "Fehler: " + buildError;
     else if (! built.bars.empty())
     {
-        const double seconds = built.lengthInQuarters().toDouble() * 60.0 / juce::jmax (20.0, built.tempo);
+        const double baseQuarters = hz::TempoMap::fromPoints (built.tempoMap).tauAt (built.lengthInQuarters().toDouble());   // live tempo included
+        const double seconds = baseQuarters * 60.0 / juce::jmax (20.0, built.tempo);
         lengthText << (int) built.bars.size() << " Takte  "_u << juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) << "  ca. "
                    << (int) seconds / 60 << ":" << juce::String ((int) seconds % 60).paddedLeft ('0', 2) << " min bei " << (int) built.tempo << " BPM";
     }

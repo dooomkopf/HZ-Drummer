@@ -63,16 +63,27 @@ juce::String writeMidiExport (const ExportTimeline& t, double tempo, const juce:
     player.setNextPlan (&plan);
     player.start();
 
+    // the player runs on the playback axis (base quarters, see TempoMap); the file is written in the quarters of the
+    // music with a tempo event at every tempo point, so bars and beats line up in any DAW and the hits keep their time
+    const auto& map = plan.tempoMap;
     const double samplesPerQuarter = clockRate * 60.0 / tempo;
-    const auto musicEnd = (std::int64_t) std::llround (t.musicEnd * samplesPerQuarter);
-    const auto end = std::min ((std::int64_t) std::llround (plan.length * samplesPerQuarter),   // the silent bars hold them
+    const auto musicEnd = (std::int64_t) std::llround (map.tauAt (t.musicEnd) * samplesPerQuarter);
+    const auto end = std::min ((std::int64_t) std::llround (plan.tauLength * samplesPerQuarter),   // the silent bars hold them
                                musicEnd + (std::int64_t) (lateSeconds * clockRate));
     std::array<hz::PlayEvent, 256> hits {};
     std::array<hz::PulseEvent, 128> pulses {};
     std::vector<Note> notes;
     juce::MidiMessageSequence conductor, drums;
     conductor.addEvent (juce::MidiMessage::textMetaEvent (3, title), 0.0);
-    conductor.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60.0e6 / tempo)), 0.0);
+    const auto tempoEvent = [tempo] (double factor)
+    {
+        return juce::MidiMessage::tempoMetaEvent ((int) std::clamp<long long> (std::llround (60.0e6 / (tempo * factor)), 1, 0xffffff));
+    };
+    if (map.isIdentity())
+        conductor.addEvent (tempoEvent (1.0), 0.0);
+    else
+        for (const auto& s : map.getSegments())
+            conductor.addEvent (tempoEvent (s.factor), (double) std::llround (s.q * ticksPerQuarter));
     drums.addEvent (juce::MidiMessage::textMetaEvent (3, "Drums"), 0.0);
     int numerator = 0, denominator = 0;
 
@@ -85,7 +96,7 @@ juce::String writeMidiExport (const ExportTimeline& t, double tempo, const juce:
         player.process (len, hits.data(), (int) hits.size(), numHits, pulses.data(), (int) pulses.size(), numPulses);
         const auto tickOf = [&] (int offset)
         {
-            return std::max<std::int64_t> (0, std::llround ((double) (done + offset) / samplesPerQuarter * ticksPerQuarter));
+            return std::max<std::int64_t> (0, std::llround (map.qAt ((double) (done + offset) / samplesPerQuarter) * ticksPerQuarter));
         };
         for (int i = 0; i < numHits; ++i)
             notes.push_back ({ tickOf (hits[(size_t) i].sampleOffset), gmNoteFor (hits[(size_t) i].voice),

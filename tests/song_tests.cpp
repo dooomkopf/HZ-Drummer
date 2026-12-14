@@ -639,8 +639,42 @@ static void testRenameCopies()
     folder.deleteRecursively();
 }
 
+// The song joins the tempo maps of its parts: a part without one plays at the song tempo, a bar range takes
+// the tempo that holds at its start along
+static void testTempoMapInSong()
+{
+    auto lib = smallLibrary();
+    lib[0].tempoMap = { { hz::Rational (0), 1.1 }, { hz::Rational (4), 0.9 } };   // A: bar 1 at 1.1, bars 2-4 at 0.9
+
+    Song s;
+    s.id = "live";
+    s.name = "Live";
+    SongPart a;
+    a.sourceId = "user.a";
+    a.repeats = 2;
+    SongPart b;
+    b.sourceId = "user.b";
+    SongPart range;
+    range.sourceId = "user.a";
+    range.firstBar = 1;
+    range.numBars = 2;
+    s.parts = { a, b, range };
+
+    hz::Pattern built;
+    std::vector<SongSpan> spans;
+    juce::String err;
+    CHECK (buildSongPattern (s, lib, built, spans, err));
+    using TP = std::vector<hz::TempoPoint>;
+    CHECK ((built.tempoMap == TP { { hz::Rational (0), 1.1 }, { hz::Rational (4), 0.9 }, { hz::Rational (16), 1.1 },
+                                   { hz::Rational (20), 0.9 }, { hz::Rational (32), 1.0 }, { hz::Rational (71, 2), 0.9 } }));
+
+    s.parts = { b, b };   // no part with a map: the song has none either
+    CHECK (buildSongPattern (s, lib, built, spans, err) && built.tempoMap.empty());
+}
+
 void runSongTests()
 {
+    testTempoMapInSong();
     testRenameCopies();
     testBadgeRegistry();
     testBadgeRules();

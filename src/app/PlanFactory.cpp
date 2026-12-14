@@ -86,11 +86,13 @@ std::unique_ptr<hz::PatternPlan> makeSongPlan (const Song& song, const Library& 
                 e.eventId += occurrence << 20;   // repeats get their own humanizing
                 plan->events.push_back (e);
             }
+            plan->tempoMap.append (partPlan.tempoMap, offset);   // a part without a map plays at factor 1
             offset += partPlan.length;
         }
     }
 
     plan->length = offset;
+    hz::applyTempoMap (*plan);   // the playback axis of the joined song (its parts' tau fields count from their own start)
     return plan;
 }
 
@@ -105,6 +107,7 @@ void PlanRegistry::registerPlan (hz::PatternPlan& plan, MeterLibrary& meters, Pl
     info.patternId = plan.patternId;
     info.bars = plan.bars;
     info.events = plan.events;
+    info.tempoMap = plan.tempoMap;
     infos[plan.tag] = std::move (info);
 
     while (infos.size() > maxKept)
